@@ -267,20 +267,18 @@ def build_chart(df: pd.DataFrame, timeframe: str = TIMEFRAME, symbol: str = SYMB
     rsi_now   = df["rsi"].iloc[-1]
     rsi_color = "#ef5350" if rsi_now > 80 else "#26a69a" if rsi_now < 20 else "#7e57c2"
 
+    # RSI es el panel más bajo — encontrarlo por posición Y es más robusto
+    # que subplotspec (cuya comparación == falla en ciertas versiones de matplotlib)
     rsi_ax = next(
         (ax for ax in fig.axes if "RSI" in (ax.get_ylabel() or "")),
-        axes[-1],
+        min(fig.axes, key=lambda ax: ax.get_position().y0),
     )
-    try:
-        spec = rsi_ax.get_subplotspec()
-        for ax in fig.axes:
-            try:
-                if ax.get_subplotspec() == spec:
-                    ax.set_ylim(0, 100)
-            except Exception:
-                pass
-    except Exception:
-        rsi_ax.set_ylim(0, 100)
+    rsi_pos = rsi_ax.get_position()
+    for ax in fig.axes:
+        pos = ax.get_position()
+        if (abs(pos.y0 - rsi_pos.y0) < 0.01
+                and abs(pos.height - rsi_pos.height) < 0.01):
+            ax.set_ylim(0, 100)
 
     rsi_ax.axhline(80,      color="#ef5350", linestyle="--", linewidth=0.8, alpha=0.85)
     rsi_ax.axhline(20,      color="#26a69a", linestyle="--", linewidth=0.8, alpha=0.85)
@@ -661,6 +659,7 @@ def _run_top30(symbols: list, last_id: int, start_polling: bool = True) -> None:
 
             # Todos los precios en una sola llamada
             r_prices = requests.get("https://api.binance.com/api/v3/ticker/price", timeout=10)
+            r_prices.raise_for_status()
             price_map = {item["symbol"]: float(item["price"]) for item in r_prices.json()}
             ts = datetime.now().strftime("%H:%M:%S")
             print(f"[{ts}] Top30 tick — {len(state)} monedas")
