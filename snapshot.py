@@ -23,6 +23,7 @@ CHECK_EVERY  = 5          # segundos entre chequeos de precio live
 BAND_REFRESH = 12         # recalcula bandas/RSI cada BAND_REFRESH × CHECK_EVERY s
 
 CHART_LIMIT  = 200        # velas en el snapshot
+ALERT_COOLDOWN = 3600     # segundos mínimos entre alertas por moneda/tf
 
 NWE_H        = 8.0        # bandwidth del kernel gaussiano
 NWE_MULT     = 3.0        # multiplicador del envelope
@@ -495,6 +496,7 @@ def _run_single(last_id: int) -> None:
             "prev_rsi_zone":    "normal",
             "prev_above_upper": False,
             "prev_below_lower": False,
+            "last_alert_at":    0.0,
         }
 
     iteration = 0
@@ -515,25 +517,37 @@ def _run_single(last_id: int) -> None:
 
                     prev_zone = tf_state[tf]["prev_rsi_zone"]
                     if rsi > 80 and prev_zone != "ob":
-                        buf, p, _, _, nu, nl = fresh_snapshot(tf)
-                        send_photo(buf,
-                            f"🔴 *RSI SOBRECOMPRADO {tf.upper()} — {SYMBOL}*\n"
-                            f"📊 RSI: `{rsi:.1f}` (> 80)\n"
-                            f"💰 Precio: `${p:,.2f}`\n"
-                            f"📐 NWE: `{nl:,.0f}` – `{nu:,.0f}`\n"
-                            f"⏰ `{datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}`"
-                        )
                         tf_state[tf]["prev_rsi_zone"] = "ob"
+                        now_t = time.time()
+                        if now_t - tf_state[tf]["last_alert_at"] >= ALERT_COOLDOWN:
+                            tf_state[tf]["last_alert_at"] = now_t
+                            try:
+                                buf, p, _, _, nu, nl = fresh_snapshot(tf)
+                                send_photo(buf,
+                                    f"🔴 *RSI SOBRECOMPRADO {tf.upper()} — {SYMBOL}*\n"
+                                    f"📊 RSI: `{rsi:.1f}` (> 80)\n"
+                                    f"💰 Precio: `${p:,.2f}`\n"
+                                    f"📐 NWE: `{nl:,.0f}` – `{nu:,.0f}`\n"
+                                    f"⏰ `{datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}`"
+                                )
+                            except Exception as e:
+                                print(f"[Alert RSI ob {tf}] {e}")
                     elif rsi < 20 and prev_zone != "os":
-                        buf, p, _, _, nu, nl = fresh_snapshot(tf)
-                        send_photo(buf,
-                            f"🟢 *RSI SOBREVENDIDO {tf.upper()} — {SYMBOL}*\n"
-                            f"📊 RSI: `{rsi:.1f}` (< 20)\n"
-                            f"💰 Precio: `${p:,.2f}`\n"
-                            f"📐 NWE: `{nl:,.0f}` – `{nu:,.0f}`\n"
-                            f"⏰ `{datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}`"
-                        )
                         tf_state[tf]["prev_rsi_zone"] = "os"
+                        now_t = time.time()
+                        if now_t - tf_state[tf]["last_alert_at"] >= ALERT_COOLDOWN:
+                            tf_state[tf]["last_alert_at"] = now_t
+                            try:
+                                buf, p, _, _, nu, nl = fresh_snapshot(tf)
+                                send_photo(buf,
+                                    f"🟢 *RSI SOBREVENDIDO {tf.upper()} — {SYMBOL}*\n"
+                                    f"📊 RSI: `{rsi:.1f}` (< 20)\n"
+                                    f"💰 Precio: `${p:,.2f}`\n"
+                                    f"📐 NWE: `{nl:,.0f}` – `{nu:,.0f}`\n"
+                                    f"⏰ `{datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}`"
+                                )
+                            except Exception as e:
+                                print(f"[Alert RSI os {tf}] {e}")
                     elif 20 <= rsi <= 80:
                         tf_state[tf]["prev_rsi_zone"] = "normal"
 
@@ -551,24 +565,35 @@ def _run_single(last_id: int) -> None:
                 rsi_c       = st["rsi"]
                 above_upper = live > nwe_u
                 below_lower = live < nwe_l
-                if above_upper and not st["prev_above_upper"]:
-                    buf, _, _, _, _, _ = fresh_snapshot(tf)
-                    send_photo(buf,
-                        f"🔴 *RUPTURA NWE SUPERIOR ▼ {tf.upper()} — {SYMBOL}*\n"
-                        f"💰 Precio: `${live:,.2f}` cruzó `${nwe_u:,.2f}`\n"
-                        f"📊 RSI({tf}): `{rsi_c:.1f}` | Señal bajista potencial\n"
-                        f"⏰ `{datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}`"
-                    )
-                elif below_lower and not st["prev_below_lower"]:
-                    buf, _, _, _, _, _ = fresh_snapshot(tf)
-                    send_photo(buf,
-                        f"🟢 *RUPTURA NWE INFERIOR ▲ {tf.upper()} — {SYMBOL}*\n"
-                        f"💰 Precio: `${live:,.2f}` rompió `${nwe_l:,.2f}`\n"
-                        f"📊 RSI({tf}): `{rsi_c:.1f}` | Señal alcista potencial\n"
-                        f"⏰ `{datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}`"
-                    )
+                alert_upper = above_upper and not st["prev_above_upper"]
+                alert_lower = below_lower and not st["prev_below_lower"]
                 tf_state[tf]["prev_above_upper"] = above_upper
                 tf_state[tf]["prev_below_lower"] = below_lower
+                now_t = time.time()
+                if (alert_upper or alert_lower) and now_t - st["last_alert_at"] >= ALERT_COOLDOWN:
+                    tf_state[tf]["last_alert_at"] = now_t
+                    if alert_upper:
+                        try:
+                            buf, _, _, _, _, _ = fresh_snapshot(tf)
+                            send_photo(buf,
+                                f"🔴 *RUPTURA NWE SUPERIOR ▼ {tf.upper()} — {SYMBOL}*\n"
+                                f"💰 Precio: `${live:,.2f}` cruzó `${nwe_u:,.2f}`\n"
+                                f"📊 RSI({tf}): `{rsi_c:.1f}` | Señal bajista potencial\n"
+                                f"⏰ `{datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}`"
+                            )
+                        except Exception as e:
+                            print(f"[Alert NWE upper {tf}] {e}")
+                    else:
+                        try:
+                            buf, _, _, _, _, _ = fresh_snapshot(tf)
+                            send_photo(buf,
+                                f"🟢 *RUPTURA NWE INFERIOR ▲ {tf.upper()} — {SYMBOL}*\n"
+                                f"💰 Precio: `${live:,.2f}` rompió `${nwe_l:,.2f}`\n"
+                                f"📊 RSI({tf}): `{rsi_c:.1f}` | Señal alcista potencial\n"
+                                f"⏰ `{datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}`"
+                            )
+                        except Exception as e:
+                            print(f"[Alert NWE lower {tf}] {e}")
 
         except requests.exceptions.RequestException as e:
             print(f"[Network] {e}")
@@ -605,6 +630,7 @@ def _run_top30(symbols: list, last_id: int, start_polling: bool = True) -> None:
                 "prev_price":       price_map_init.get(sym, 0.0),
                 "prev_above_upper": False,
                 "prev_below_lower": False,
+                "last_alert_at":    0.0,
             }
             print(f"[Init] {sym}  U={nwe_u:,.2f}  L={nwe_l:,.2f}  RSI={state[sym]['rsi']:.1f}")
         except Exception as e:
@@ -633,25 +659,37 @@ def _run_top30(symbols: list, last_id: int, start_polling: bool = True) -> None:
 
                         prev_zone = state[sym]["prev_rsi_zone"]
                         if rsi > 80 and prev_zone != "ob":
-                            buf, p, _, _, nu, nl = fresh_snapshot(TF, sym)
-                            send_photo(buf,
-                                f"🔴 *RSI SOBRECOMPRADO 4H — {sym}*\n"
-                                f"📊 RSI: `{rsi:.1f}` (> 80)\n"
-                                f"💰 Precio: `${p:,.2f}`\n"
-                                f"📐 NWE: `{nl:,.0f}` – `{nu:,.0f}`\n"
-                                f"⏰ `{datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}`"
-                            )
                             state[sym]["prev_rsi_zone"] = "ob"
+                            now_t = time.time()
+                            if now_t - state[sym]["last_alert_at"] >= ALERT_COOLDOWN:
+                                state[sym]["last_alert_at"] = now_t
+                                try:
+                                    buf, p, _, _, nu, nl = fresh_snapshot(TF, sym)
+                                    send_photo(buf,
+                                        f"🔴 *RSI SOBRECOMPRADO 4H — {sym}*\n"
+                                        f"📊 RSI: `{rsi:.1f}` (> 80)\n"
+                                        f"💰 Precio: `${p:,.2f}`\n"
+                                        f"📐 NWE: `{nl:,.0f}` – `{nu:,.0f}`\n"
+                                        f"⏰ `{datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}`"
+                                    )
+                                except Exception as e:
+                                    print(f"[Alert RSI ob {sym}] {e}")
                         elif rsi < 20 and prev_zone != "os":
-                            buf, p, _, _, nu, nl = fresh_snapshot(TF, sym)
-                            send_photo(buf,
-                                f"🟢 *RSI SOBREVENDIDO 4H — {sym}*\n"
-                                f"📊 RSI: `{rsi:.1f}` (< 20)\n"
-                                f"💰 Precio: `${p:,.2f}`\n"
-                                f"📐 NWE: `{nl:,.0f}` – `{nu:,.0f}`\n"
-                                f"⏰ `{datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}`"
-                            )
                             state[sym]["prev_rsi_zone"] = "os"
+                            now_t = time.time()
+                            if now_t - state[sym]["last_alert_at"] >= ALERT_COOLDOWN:
+                                state[sym]["last_alert_at"] = now_t
+                                try:
+                                    buf, p, _, _, nu, nl = fresh_snapshot(TF, sym)
+                                    send_photo(buf,
+                                        f"🟢 *RSI SOBREVENDIDO 4H — {sym}*\n"
+                                        f"📊 RSI: `{rsi:.1f}` (< 20)\n"
+                                        f"💰 Precio: `${p:,.2f}`\n"
+                                        f"📐 NWE: `{nl:,.0f}` – `{nu:,.0f}`\n"
+                                        f"⏰ `{datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}`"
+                                    )
+                                except Exception as e:
+                                    print(f"[Alert RSI os {sym}] {e}")
                         elif 20 <= rsi <= 80:
                             state[sym]["prev_rsi_zone"] = "normal"
                     except Exception as e:
@@ -673,27 +711,36 @@ def _run_top30(symbols: list, last_id: int, start_polling: bool = True) -> None:
                 rsi_c       = st["rsi"]
                 above_upper = live > nwe_u
                 below_lower = live < nwe_l
-
-                if above_upper and not st["prev_above_upper"]:
-                    buf, _, _, _, _, _ = fresh_snapshot(TF, sym)
-                    send_photo(buf,
-                        f"🔴 *RUPTURA NWE SUPERIOR ▼ 4H — {sym}*\n"
-                        f"💰 Precio: `${live:,.2f}` cruzó `${nwe_u:,.2f}`\n"
-                        f"📊 RSI(4h): `{rsi_c:.1f}` | Señal bajista potencial\n"
-                        f"⏰ `{datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}`"
-                    )
-                elif below_lower and not st["prev_below_lower"]:
-                    buf, _, _, _, _, _ = fresh_snapshot(TF, sym)
-                    send_photo(buf,
-                        f"🟢 *RUPTURA NWE INFERIOR ▲ 4H — {sym}*\n"
-                        f"💰 Precio: `${live:,.2f}` rompió `${nwe_l:,.2f}`\n"
-                        f"📊 RSI(4h): `{rsi_c:.1f}` | Señal alcista potencial\n"
-                        f"⏰ `{datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}`"
-                    )
-
+                alert_upper = above_upper and not st["prev_above_upper"]
+                alert_lower = below_lower and not st["prev_below_lower"]
                 state[sym]["prev_price"]       = live
                 state[sym]["prev_above_upper"] = above_upper
                 state[sym]["prev_below_lower"] = below_lower
+                now_t = time.time()
+                if (alert_upper or alert_lower) and now_t - st["last_alert_at"] >= ALERT_COOLDOWN:
+                    state[sym]["last_alert_at"] = now_t
+                    if alert_upper:
+                        try:
+                            buf, _, _, _, _, _ = fresh_snapshot(TF, sym)
+                            send_photo(buf,
+                                f"🔴 *RUPTURA NWE SUPERIOR ▼ 4H — {sym}*\n"
+                                f"💰 Precio: `${live:,.2f}` cruzó `${nwe_u:,.2f}`\n"
+                                f"📊 RSI(4h): `{rsi_c:.1f}` | Señal bajista potencial\n"
+                                f"⏰ `{datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}`"
+                            )
+                        except Exception as e:
+                            print(f"[Alert NWE upper {sym}] {e}")
+                    else:
+                        try:
+                            buf, _, _, _, _, _ = fresh_snapshot(TF, sym)
+                            send_photo(buf,
+                                f"🟢 *RUPTURA NWE INFERIOR ▲ 4H — {sym}*\n"
+                                f"💰 Precio: `${live:,.2f}` rompió `${nwe_l:,.2f}`\n"
+                                f"📊 RSI(4h): `{rsi_c:.1f}` | Señal alcista potencial\n"
+                                f"⏰ `{datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}`"
+                            )
+                        except Exception as e:
+                            print(f"[Alert NWE lower {sym}] {e}")
 
         except requests.exceptions.RequestException as e:
             print(f"[Network] {e}")
